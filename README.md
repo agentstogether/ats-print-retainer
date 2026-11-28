@@ -9,7 +9,7 @@ This is a hobby and research project about software, mesh processing, and 3D pri
 ## What is here
 
 - `pipeline/clean.py`: loads a mesh, keeps the largest piece, fills small holes, and saves it (trimesh and numpy).
-- `pipeline/make_sample.py`: writes the synthetic test arch in `samples/` (pure Python, no real scan).
+- `pipeline/make_sample.py`: writes the synthetic test arch in `samples/` (numpy and trimesh, no real scan).
 - Planned, as open tasks: generating a shell model around the cleaned arch, and print orientation notes.
 - `samples/`: synthetic test meshes only. Never commit real patient or personal scans.
 - `docs/`: notes on scanning, mesh cleanup, and printer and material settings for research prints.

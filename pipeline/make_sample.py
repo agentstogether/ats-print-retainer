@@ -1,91 +1,96 @@
 """Write a synthetic, made-up dental arch mesh for testing the pipeline.
 
-The shape is a closed tube that follows a U-shaped curve, roughly the size of
-an arch (millimeters). It is not a real scan of anyone. Pure Python, so it runs
-before any dependency is installed.
+The shape is a curved row of rounded bumps (like teeth) along a U-shaped
+arch, roughly the size of an arch (millimeters). It is not a real scan of
+anyone. Uses numpy and trimesh, same as the rest of the pipeline.
 
 Usage: python3 pipeline/make_sample.py samples/synthetic_arch.stl
 """
 import math
-import struct
 import sys
 
-ARCH_WIDTH = 50.0   # mm across the open end of the U
-ARCH_DEPTH = 40.0   # mm from the open end to the front of the U
-TUBE_RADIUS = 4.0   # mm
-ALONG = 48          # rings along the curve
-AROUND = 16         # vertices per ring
+import numpy as np
+import trimesh
+
+ARCH_WIDTH = 50.0    # mm across the open end of the U
+ARCH_DEPTH = 40.0    # mm from the open end to the front of the U
+BASE_RADIUS = 3.0    # mm, half-width of the arch tube between bumps
+BUMP_HEIGHT = 4.0    # mm, extra height at the top of a bump
+BUMP_COUNT = 12      # bumps along the arch (like teeth)
+ALONG = 120          # rings along the curve
+AROUND = 24          # vertices per ring
 
 
-def curve(t: float):
+def arch_curve(t):
     """Point and tangent on the U, t from 0 to 1."""
     x = (t - 0.5) * ARCH_WIDTH
     y = ARCH_DEPTH * (1 - (2 * t - 1) ** 2)
     dx = ARCH_WIDTH
     dy = ARCH_DEPTH * -4 * (2 * t - 1)
     n = math.hypot(dx, dy)
-    return (x, y, 0.0), (dx / n, dy / n, 0.0)
+    return np.array([x, y, 0.0]), np.array([dx / n, dy / n, 0.0])
 
 
-def rings():
-    out = []
-    for i in range(ALONG):
-        (px, py, pz), (tx, ty, _) = curve(i / (ALONG - 1))
-        # Side vector in the XY plane, and Z up, span the ring.
-        sx, sy = -ty, tx
-        ring = []
+def bump_height(t):
+    """Extra height at parameter t: a row of rounded bumps along the arch.
+
+    Bumps near the front of the arch (t ~ 0.5) are taller and narrower;
+    bumps near the open ends are shorter and wider, like molars.
+    """
+    height = 0.0
+    for i in range(BUMP_COUNT):
+        c = (i + 0.5) / BUMP_COUNT
+        frontness = 1.0 - abs(2 * c - 1)   # 1 at the front, 0 at the open ends
+        width = 0.05 + 0.02 * (1.0 - frontness)
+        peak = BUMP_HEIGHT * (0.5 + 0.5 * frontness)
+        d = abs(t - c)
+        if d < width:
+            height += peak * 0.5 * (1.0 + math.cos(math.pi * d / width))
+    return height
+
+
+def build_mesh():
+    ts = np.linspace(0.0, 1.0, ALONG)
+    verts = []
+    faces = []
+    for i, t in enumerate(ts):
+        p, tangent = arch_curve(t)
+        side = np.array([-tangent[1], tangent[0], 0.0])  # perpendicular in the XY plane
+        z_radius = BASE_RADIUS + bump_height(t)
         for j in range(AROUND):
             a = 2 * math.pi * j / AROUND
-            c, s = math.cos(a) * TUBE_RADIUS, math.sin(a) * TUBE_RADIUS
-            ring.append((px + sx * c, py + sy * c, pz + s))
-        out.append(ring)
-    return out
-
-
-def triangles():
-    rs = rings()
-    tris = []
+            v = p + side * (BASE_RADIUS * math.cos(a)) + np.array([0.0, 0.0, z_radius * math.sin(a)])
+            verts.append(v)
     for i in range(ALONG - 1):
-        a, b = rs[i], rs[i + 1]
         for j in range(AROUND):
             k = (j + 1) % AROUND
-            tris.append((a[j], b[j], b[k]))
-            tris.append((a[j], b[k], a[k]))
+            a = i * AROUND + j
+            b = (i + 1) * AROUND + j
+            c = (i + 1) * AROUND + k
+            d = i * AROUND + k
+            faces.append((a, c, b))
+            faces.append((a, d, c))
     # Caps close both ends so the mesh is watertight.
-    for ring, flip in ((rs[0], True), (rs[-1], False)):
-        cx = sum(p[0] for p in ring) / AROUND
-        cy = sum(p[1] for p in ring) / AROUND
-        cz = sum(p[2] for p in ring) / AROUND
+    for ring_index, flip in ((0, True), (ALONG - 1, False)):
+        center = np.mean([verts[ring_index * AROUND + j] for j in range(AROUND)], axis=0)
+        center_index = len(verts)
+        verts.append(center)
         for j in range(AROUND):
             k = (j + 1) % AROUND
-            tri = ((cx, cy, cz), ring[k], ring[j]) if flip else ((cx, cy, cz), ring[j], ring[k])
-            tris.append(tri)
-    return tris
+            a = ring_index * AROUND + j
+            b = ring_index * AROUND + k
+            faces.append((center_index, b, a) if flip else (center_index, a, b))
+    return trimesh.Trimesh(vertices=np.array(verts), faces=np.array(faces), process=False)
 
 
-def normal(t):
-    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = t
-    ux, uy, uz = bx - ax, by - ay, bz - az
-    vx, vy, vz = cx - ax, cy - ay, cz - az
-    nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
-    n = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
-    return nx / n, ny / n, nz / n
-
-
-def write_stl(path: str) -> int:
-    tris = triangles()
-    with open(path, "wb") as f:
-        f.write(b"synthetic arch, not a real scan".ljust(80, b" "))
-        f.write(struct.pack("<I", len(tris)))
-        for t in tris:
-            f.write(struct.pack("<3f", *normal(t)))
-            for p in t:
-                f.write(struct.pack("<3f", *p))
-            f.write(b"\0\0")
-    return len(tris)
+def write_stl(path):
+    mesh = build_mesh()
+    mesh.export(path)
+    return mesh
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: make_sample.py <out.stl>")
-    print(f"wrote {write_stl(sys.argv[1])} triangles to {sys.argv[1]}")
+    mesh = write_stl(sys.argv[1])
+    print(f"wrote {len(mesh.faces)} triangles to {sys.argv[1]}")
